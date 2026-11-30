@@ -20,6 +20,9 @@ pub(crate) struct BlinkCursor {
     visible: bool,
     paused: bool,
     epoch: usize,
+    /// Whether the input has the focus (`start` .. `stop`): only an input that has it blinks. An input that is changed without it (its text set by the program) pauses the cursor
+    /// to show it, and must not begin the blinking: it went on for ever, every half second, and the window was drawn again for it (modified by ibis inc., ibisOffice #104).
+    active: bool,
 
     _task: Task<()>,
 }
@@ -30,16 +33,19 @@ impl BlinkCursor {
             visible: false,
             paused: false,
             epoch: 0,
+            active: false,
             _task: Task::ready(()),
         }
     }
 
     /// Start the blinking
     pub(crate) fn start(&mut self, cx: &mut Context<Self>) {
+        self.active = true;
         self.blink(self.epoch, cx);
     }
 
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
+        self.active = false;
         self.epoch = 0;
         cx.notify();
     }
@@ -87,7 +93,9 @@ impl BlinkCursor {
             if let Some(this) = this.upgrade() {
                 this.update(cx, |this, cx| {
                     this.paused = false;
-                    this.blink(epoch, cx);
+                    if this.active {
+                        this.blink(epoch, cx);
+                    }
                 });
             }
         });
@@ -102,6 +110,7 @@ mod tests {
     #[gpui::test]
     fn repeated_pauses_keep_cursor_visible_until_idle(cx: &mut TestAppContext) {
         let cursor = cx.new(|_| BlinkCursor::new());
+        cursor.update(cx, |cursor, _| cursor.active = true);
         assert!(!cursor.read_with(cx, |cursor, _| cursor.visible()));
         for _ in 0..5 {
             cursor.update(cx, |cursor, cx| cursor.pause(cx));
@@ -116,5 +125,18 @@ mod tests {
         cx.executor().advance_clock(INTERVAL);
         cx.run_until_parked();
         assert!(cursor.read_with(cx, |cursor, _| cursor.visible()));
+    }
+
+    #[gpui::test]
+    fn a_cursor_that_is_not_started_does_not_blink_after_a_pause(cx: &mut TestAppContext) {
+        let cursor = cx.new(|_| BlinkCursor::new());
+        cursor.update(cx, |cursor, cx| cursor.pause(cx));
+        cx.run_until_parked();
+        let epoch = cursor.read_with(cx, |cursor, _| cursor.epoch);
+        for _ in 0..10 {
+            cx.executor().advance_clock(INTERVAL);
+            cx.run_until_parked();
+        }
+        assert_eq!(cursor.read_with(cx, |cursor, _| cursor.epoch), epoch, "no timer of the blinking went on");
     }
 }
