@@ -1,3 +1,4 @@
+// Modified by ibis inc. (2026-11-30, K0133): popups are kept off the window's safe area (gpui::set_safe_insets).
 //! Shared popup positioning.
 //!
 //! Every anchored surface in Base resolves its position here so that flipping,
@@ -360,12 +361,15 @@ impl Element for Positioner {
             window.window_decorations(),
             window.client_inset().unwrap_or(px(0.)),
         );
-        let position = resolve(
-            self.strategy,
-            popup_size,
-            window.viewport_size(),
-            frame.map(|inset| *inset + self.margin),
-        );
+        // Modified by ibis inc. (2026-11-30, ibisOffice K0133 item 7): a popup is kept off the window's safe area too (an Android window is the whole screen: the system's bars, the
+        // notch and the soft keyboard are in it); the application sets it with `gpui::set_safe_insets`.
+        let safe = gpui::safe_insets();
+        let mut margin = frame.map(|inset| *inset + self.margin);
+        margin.left += px(safe[0]);
+        margin.top += px(safe[1]);
+        margin.right += px(safe[2]);
+        margin.bottom += px(safe[3]);
+        let position = resolve(self.strategy, popup_size, window.viewport_size(), margin);
         // Ahead of the children so it blocks what is behind the popup without
         // blocking the popup's own content.
         if self.occlude {
