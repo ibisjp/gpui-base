@@ -3202,6 +3202,18 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.emit(InputEvent::Focus);
     }
 
+    /// Modified by ibis inc. (K0140): text the input method is still composing is entered (the focus leaves, or the application takes the input elsewhere): it stays in the text, the composition ends
+    /// here, and the input method's session ends with it, so that what it composes next does not join it. Says it changed. Nothing when nothing is being composed.
+    pub fn enter_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ime_marked_range.is_none() {
+            return;
+        }
+        self.unmark_text(window, cx);
+        // Deferred: the platform may call back into this input (unmarkText) while it is borrowed here.
+        window.defer(cx, |window, _| window.discard_marked_text());
+        cx.emit(InputEvent::Change);
+    }
+
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if M::is_context_menu_open(self, cx) {
             return;
@@ -3209,13 +3221,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         self.undo_manager.break_transaction_coalescing();
 
-        // Modified by ibis inc. (K0140): text the input method is still composing is entered when the focus leaves (as the page's own text is, `BaseEditor::end_composing`): it stays in the
-        // text, the composition ends here, and the input method's session ends with it, so that what it composes next does not join it.
-        if self.ime_marked_range.is_some() {
-            self.unmark_text(window, cx);
-            window.discard_marked_text();
-            cx.emit(InputEvent::Change);
-        }
+        self.enter_composition(window, cx);
 
         // NOTE: Do not cancel select, when blur.
         // Because maybe user want to copy the selected text by AppMenuBar (will take focus handle).
