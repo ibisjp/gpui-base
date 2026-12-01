@@ -3209,6 +3209,14 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         self.undo_manager.break_transaction_coalescing();
 
+        // Modified by ibis inc. (K0140): text the input method is still composing is entered when the focus leaves (as the page's own text is, `BaseEditor::end_composing`): it stays in the
+        // text, the composition ends here, and the input method's session ends with it, so that what it composes next does not join it.
+        if self.ime_marked_range.is_some() {
+            self.unmark_text(window, cx);
+            window.discard_marked_text();
+            cx.emit(InputEvent::Change);
+        }
+
         // NOTE: Do not cancel select, when blur.
         // Because maybe user want to copy the selected text by AppMenuBar (will take focus handle).
 
