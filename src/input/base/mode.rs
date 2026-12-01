@@ -34,6 +34,8 @@ pub(crate) enum LayoutMode {
         rows: usize,
         min_rows: usize,
         max_rows: usize,
+        /// Once the field has grown it does not get shorter as the text does (K0139, modified by ibis inc.): the height is the most rows the text has needed so far, up to `max_rows`.
+        keep_height: bool,
     },
     /// A code editor input mode.
     CodeEditor {
@@ -96,6 +98,7 @@ impl LayoutMode {
             rows: min_rows,
             min_rows,
             max_rows,
+            keep_height: false,
         }
     }
 
@@ -213,9 +216,25 @@ impl LayoutMode {
                 rows,
                 min_rows,
                 max_rows,
+                keep_height,
             } => {
-                *rows = new_rows.clamp(*min_rows, *max_rows);
+                let wanted = if *keep_height { new_rows.max(*rows) } else { new_rows };
+                *rows = wanted.clamp(*min_rows, *max_rows);
             }
+        }
+    }
+
+    /// Make an auto grow mode keep the height it has grown to (or let it shrink again).
+    pub(super) fn set_keep_height(&mut self, keep: bool) {
+        if let LayoutMode::AutoGrow { keep_height, .. } = self {
+            *keep_height = keep;
+        }
+    }
+
+    /// Back to the least rows (an auto grow mode only): the field was emptied for a new text.
+    pub(super) fn reset_rows(&mut self) {
+        if let LayoutMode::AutoGrow { rows, min_rows, .. } = self {
+            *rows = *min_rows;
         }
     }
 

@@ -9305,6 +9305,25 @@ impl InputBaseState<crate::input::TextareaMode> {
         self.mode = LayoutMode::auto_grow(min_rows, max_rows);
         self
     }
+
+    /// Modified by ibis inc. (K0139): grow with the content, and once grown do not get shorter as the text does (an unconfirmed text of an input method counts: it is in the text). The text
+    /// that is sent and emptied goes back to the least rows with [`Self::reset_height`].
+    pub fn auto_grow_keeping(mut self, min_rows: usize, max_rows: usize) -> Self {
+        self.mode = LayoutMode::auto_grow(min_rows, max_rows);
+        self.mode.set_keep_height(true);
+        self
+    }
+
+    /// The rows the field is as high as (an auto grow field: its least rows up to its most, by what the text needed; the others: the rows they were given).
+    pub fn height_rows(&self) -> usize {
+        self.mode.rows()
+    }
+
+    /// The field is as short as its least rows again (the text was sent); it grows again as text is put in.
+    pub fn reset_height(&mut self, cx: &mut Context<Self>) {
+        self.mode.reset_rows();
+        cx.notify();
+    }
 }
 
 /// Methods that only a source-code editor offers.
