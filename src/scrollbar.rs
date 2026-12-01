@@ -474,10 +474,10 @@ impl VisibilityAnimation {
     }
 }
 
-fn visibility_translation(axis: Axis, track_width: Pixels, progress: f32) -> Point<Pixels> {
+fn visibility_translation(axis: Axis, track_width: Pixels, progress: f32, at_start: bool) -> Point<Pixels> {
     let offset = track_width * (1.0 - progress.clamp(0.0, 1.0));
     if axis.is_vertical() {
-        point(offset, px(0.))
+        point(if at_start { -offset } else { offset }, px(0.))
     } else {
         point(px(0.), offset)
     }
@@ -820,6 +820,8 @@ pub struct Scrollbar {
     scroll_size: Option<Size<Pixels>>,
     viewport_bounds: Option<Bounds<Pixels>>,
     use_layout_bounds: bool,
+    /// The vertical bar is at the left edge, not the right (a right to left sheet; modified by ibis inc., ibisOffice K0129).
+    vertical_at_start: bool,
     /// Maximum frames per second for scrolling by drag. Default is 120 FPS.
     ///
     /// This is used to limit the update rate of the scrollbar when it is
@@ -844,6 +846,7 @@ impl Scrollbar {
             scroll_size: None,
             viewport_bounds: None,
             use_layout_bounds: false,
+            vertical_at_start: false,
             styles: ScrollbarStyles::default(),
         }
     }
@@ -913,6 +916,13 @@ impl Scrollbar {
                 self.scroll_handle.viewport_bounds()
             }
         })
+    }
+
+    /// Put the vertical bar at the left edge of the element, with the horizontal bar leaving room for it at its left end
+    /// (the window of a right to left sheet; modified by ibis inc., ibisOffice K0129).
+    pub fn vertical_at_start(mut self, at_start: bool) -> Self {
+        self.vertical_at_start = at_start;
+        self
     }
 
     /// Set scrollbar axis.
@@ -1182,6 +1192,7 @@ pub struct AxisPrepaintState {
     geometry: ThumbGeometry,
     active_geometry: ThumbGeometry,
     track_width: Pixels,
+    at_start: bool,
     visibility_opacity: f32,
     visibility_position: f32,
     visibility_requested: bool,
@@ -1399,6 +1410,13 @@ impl Element for Scrollbar {
             } else {
                 px(0.)
             };
+            let at_start = is_vertical && self.vertical_at_start;
+            // The horizontal bar starts after the vertical one when that is at the left edge.
+            let margin_start = if has_both && !is_vertical && self.vertical_at_start {
+                track_width
+            } else {
+                px(0.)
+            };
 
             // Hide scrollbar, if the scroll area is smaller than the container.
             if scroll_area_size <= container_size {
@@ -1409,12 +1427,16 @@ impl Element for Scrollbar {
             let bounds = Bounds {
                 origin: if is_vertical {
                     point(
-                        hitbox.origin.x + hitbox.size.width - track_width,
+                        if at_start {
+                            hitbox.origin.x
+                        } else {
+                            hitbox.origin.x + hitbox.size.width - track_width
+                        },
                         hitbox.origin.y,
                     )
                 } else {
                     point(
-                        hitbox.origin.x,
+                        hitbox.origin.x + margin_start,
                         hitbox.origin.y + hitbox.size.height - track_width,
                     )
                 },
@@ -1422,7 +1444,7 @@ impl Element for Scrollbar {
                     width: if is_vertical {
                         track_width
                     } else {
-                        hitbox.size.width
+                        hitbox.size.width - margin_start
                     },
                     height: if is_vertical {
                         hitbox.size.height
@@ -1503,11 +1525,19 @@ impl Element for Scrollbar {
             // The clickable area of the thumb
             let thumb_length = geometry.length;
             let thumb_bounds = if is_vertical {
-                Bounds::from_anchor_and_size(
-                    Anchor::TopRight,
-                    bounds.top_right() + point(-inset, thumb_start),
-                    size(track_width, thumb_length),
-                )
+                if at_start {
+                    Bounds::from_anchor_and_size(
+                        Anchor::TopLeft,
+                        bounds.origin + point(inset, thumb_start),
+                        size(track_width, thumb_length),
+                    )
+                } else {
+                    Bounds::from_anchor_and_size(
+                        Anchor::TopRight,
+                        bounds.top_right() + point(-inset, thumb_start),
+                        size(track_width, thumb_length),
+                    )
+                }
             } else {
                 Bounds::from_anchor_and_size(
                     Anchor::BottomLeft,
@@ -1518,11 +1548,19 @@ impl Element for Scrollbar {
 
             // The actual render area of the thumb
             let thumb_fill_bounds = if is_vertical {
-                Bounds::from_anchor_and_size(
-                    Anchor::TopRight,
-                    bounds.top_right() + point(-inset, thumb_start),
-                    size(thumb_width, thumb_length),
-                )
+                if at_start {
+                    Bounds::from_anchor_and_size(
+                        Anchor::TopLeft,
+                        bounds.origin + point(inset, thumb_start),
+                        size(thumb_width, thumb_length),
+                    )
+                } else {
+                    Bounds::from_anchor_and_size(
+                        Anchor::TopRight,
+                        bounds.top_right() + point(-inset, thumb_start),
+                        size(thumb_width, thumb_length),
+                    )
+                }
             } else {
                 Bounds::from_anchor_and_size(
                     Anchor::BottomLeft,
@@ -1548,6 +1586,7 @@ impl Element for Scrollbar {
                 geometry,
                 active_geometry,
                 track_width,
+                at_start,
                 visibility_opacity: visibility.opacity,
                 visibility_position: visibility.position,
                 visibility_requested: visible,
@@ -1598,7 +1637,7 @@ impl Element for Scrollbar {
                     let visibility_opacity = state.visibility_opacity;
                     let is_visible = state.visibility_requested || visibility_opacity > 0.0;
                     let translation =
-                        visibility_translation(axis, state.track_width, state.visibility_position);
+                        visibility_translation(axis, state.track_width, state.visibility_position, state.at_start);
                     let painted_bounds = state.bounds + translation;
                     let painted_thumb_bounds = state.thumb_fill_bounds + translation;
                     let painted_track_bg = state.bg.opacity(visibility_opacity);
@@ -2002,7 +2041,7 @@ mod tests {
         assert_eq!(shown.position, 1.0);
         assert!(!shown.running, "a motionless theme must request no frames");
         assert_eq!(
-            visibility_translation(Axis::Vertical, px(16.), shown.position),
+            visibility_translation(Axis::Vertical, px(16.), shown.position, false),
             Point::default()
         );
 
@@ -2073,15 +2112,15 @@ mod tests {
     #[test]
     fn visibility_translation_moves_toward_the_nearest_edge() {
         assert_eq!(
-            visibility_translation(Axis::Vertical, px(16.), 0.0),
+            visibility_translation(Axis::Vertical, px(16.), 0.0, false),
             point(px(16.), px(0.))
         );
         assert_eq!(
-            visibility_translation(Axis::Horizontal, px(16.), 0.0),
+            visibility_translation(Axis::Horizontal, px(16.), 0.0, false),
             point(px(0.), px(16.))
         );
         assert_eq!(
-            visibility_translation(Axis::Vertical, px(16.), 1.0),
+            visibility_translation(Axis::Vertical, px(16.), 1.0, false),
             Point::default()
         );
     }
