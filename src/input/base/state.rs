@@ -39,6 +39,10 @@ use crate::input::{
 };
 use crate::{AutoScroll, StepAction};
 
+/// How long after the focus left an input the input method's own commit of the text it entered is still ignored (Modified by ibis inc., ibisOffice K0140: Google Japanese Input sends it about 1.7 s after the
+/// click; what is typed later is typing).
+const LATE_COMMIT: std::time::Duration = std::time::Duration::from_millis(5000);
+
 /// Vertical clearance to retain when revealing a text position.
 pub(crate) enum ScrollPadding {
     Minimal,
@@ -367,8 +371,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) ime_clauses: Vec<gpui::ImeClause>,
     /// Modified by ibis inc. (K0140, the doubled commit): the text `enter_composition` entered when the focus left, kept until the input is focused again. An input method that
     /// also commits what it was composing, as the click that took the focus arrives (macOS Google Japanese Input sends `insertText:` for it), would enter it a second time (「う」 became
-    /// 「うう」): an input that is not focused ignores that one commit of the same text.
-    pub(super) ime_entered_on_blur: Option<String>,
+    /// 「うう」): an input ignores that one commit of the same text when it comes within [`LATE_COMMIT`] of the focus leaving. Google Japanese Input sends it after the focus has come back to the input
+    /// for a moment (blur, focus, blur, focus, then `insertText:`), so the guard is the short time and not the focus: ibisOffice K0140.
+    pub(super) ime_entered_on_blur: Option<(String, web_time::Instant)>,
     pub(super) last_layout: Option<LastLayout>,
     pub(super) last_cursor: Option<usize>,
     /// The input container bounds
@@ -3201,7 +3206,6 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     fn on_focus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.ime_entered_on_blur = None;
         self.blink_cursor.update(cx, |cursor, cx| {
             cursor.start(cx);
         });
@@ -3215,7 +3219,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         };
         // What is entered is remembered, for the commit the input method may send after it (see `ime_entered_on_blur`).
-        self.ime_entered_on_blur = Some(self.text.slice(marked.start..marked.end).to_string());
+        self.ime_entered_on_blur = Some((self.text.slice(marked.start..marked.end).to_string(), web_time::Instant::now()));
         self.unmark_text(window, cx);
         // Deferred: the platform may call back into this input (unmarkText) while it is borrowed here.
         window.defer(cx, |window, _| window.discard_marked_text());
@@ -3785,10 +3789,10 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             return;
         }
         // Modified by ibis inc. (K0140): the input method's own commit of the text `enter_composition` has already entered (the focus has left): not entered twice.
-        if let Some(entered) = self.ime_entered_on_blur.take()
+        if let Some((entered, at)) = self.ime_entered_on_blur.take()
             && range_utf16.is_none()
             && self.ime_marked_range.is_none()
-            && !self.focus_handle.is_focused(window)
+            && at.elapsed() < LATE_COMMIT
             && entered == new_text
         {
             return;
