@@ -365,6 +365,10 @@ pub struct InputBaseState<M: InputModeKind> {
     /// Modified by ibis inc.: how the input method underlines each clause of the marked text (see [`gpui::ImeClause`]); empty when the
     /// platform does not say.
     pub(super) ime_clauses: Vec<gpui::ImeClause>,
+    /// Modified by ibis inc. (K0140, the doubled commit): the text `enter_composition` entered when the focus left, kept until the input is focused again. An input method that
+    /// also commits what it was composing, as the click that took the focus arrives (macOS Google Japanese Input sends `insertText:` for it), would enter it a second time (「う」 became
+    /// 「うう」): an input that is not focused ignores that one commit of the same text.
+    pub(super) ime_entered_on_blur: Option<String>,
     pub(super) last_layout: Option<LastLayout>,
     pub(super) last_cursor: Option<usize>,
     /// The input container bounds
@@ -699,6 +703,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             selected_word_range: None,
             ime_marked_range: None,
             ime_clauses: Vec::new(),
+            ime_entered_on_blur: None,
             input_bounds: Bounds::default(),
             selecting: false,
             touch_selection: Default::default(),
@@ -3196,6 +3201,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     fn on_focus(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.ime_entered_on_blur = None;
         self.blink_cursor.update(cx, |cursor, cx| {
             cursor.start(cx);
         });
@@ -3205,9 +3211,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Modified by ibis inc. (K0140): text the input method is still composing is entered (the focus leaves, or the application takes the input elsewhere): it stays in the text, the composition ends
     /// here, and the input method's session ends with it, so that what it composes next does not join it. Says it changed. Nothing when nothing is being composed.
     pub fn enter_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ime_marked_range.is_none() {
+        let Some(marked) = self.ime_marked_range else {
             return;
-        }
+        };
+        // What is entered is remembered, for the commit the input method may send after it (see `ime_entered_on_blur`).
+        self.ime_entered_on_blur = Some(self.text.slice(marked.start..marked.end).to_string());
         self.unmark_text(window, cx);
         // Deferred: the platform may call back into this input (unmarkText) while it is borrowed here.
         window.defer(cx, |window, _| window.discard_marked_text());
@@ -3776,6 +3784,15 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         if !self.is_editable() {
             return;
         }
+        // Modified by ibis inc. (K0140): the input method's own commit of the text `enter_composition` has already entered (the focus has left): not entered twice.
+        if let Some(entered) = self.ime_entered_on_blur.take()
+            && range_utf16.is_none()
+            && self.ime_marked_range.is_none()
+            && !self.focus_handle.is_focused(window)
+            && entered == new_text
+        {
+            return;
+        }
         let selection_before = *self.active_selection();
         // Committing a composition ends the transaction it opened, whether or
         // not the platform follows up with `unmark_text`.
@@ -4012,6 +4029,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         }
         let selection_before = *self.active_selection();
 
+        self.ime_entered_on_blur = None;
         let starts_composition = self.ime_marked_range.is_none();
         if starts_composition {
             self.undo_manager.begin_transaction();
