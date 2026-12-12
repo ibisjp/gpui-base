@@ -3213,17 +3213,26 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.emit(InputEvent::Focus);
     }
 
-    /// Modified by ibis inc. (K0140): text the input method is still composing is entered (the focus leaves, or the application takes the input elsewhere): it stays in the text, the composition ends
-    /// here, and the input method's session ends with it, so that what it composes next does not join it. Says it changed. Nothing when nothing is being composed.
+    /// Modified by ibis inc. (K0140, K0168): asks the OS input method to complete the active composition
+    /// via its official API before focus leaves. If the OS returns the committed text synchronously, it is
+    /// inserted into this input immediately; otherwise (cancel-only or async IMEs, K0168 D1 option A) the
+    /// marked text is kept in place and remembered in `ime_entered_on_blur` to deduplicate any late commit.
     pub fn enter_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(marked) = self.ime_marked_range else {
             return;
         };
-        // What is entered is remembered, for the commit the input method may send after it (see `ime_entered_on_blur`).
-        self.ime_entered_on_blur = Some(self.text.slice(marked.start..marked.end).to_string());
-        self.unmark_text(window, cx);
-        // Deferred: the platform may call back into this input (unmarkText) while it is borrowed here.
-        window.defer(cx, |window, _| window.discard_marked_text());
+        let os_committed = window
+            .complete_ime_composition()
+            .filter(|t| !t.is_empty());
+        if let Some(text) = os_committed {
+            self.ime_entered_on_blur = None;
+            self.replace_text_in_range(None, &text, window, cx);
+            self.ime_entered_on_blur = Some(text);
+        } else {
+            // What is entered is remembered, for the commit the input method may send after it (see `ime_entered_on_blur`).
+            self.ime_entered_on_blur = Some(self.text.slice(marked.start..marked.end).to_string());
+            self.unmark_text(window, cx);
+        }
         cx.emit(InputEvent::Change);
     }
 
