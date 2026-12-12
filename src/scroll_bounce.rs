@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0156): delegate rubber-band and return-spring physics and default tokens to `gpui::scroll_motion`.
 //! Boundary displacement only: the list keeps its clamped logical position.
 
 use crate::{OngoingScrollExt as _, ScrollbarHandle};
@@ -16,21 +17,11 @@ use web_time::Instant;
 /// past an edge, and how quickly a released edge returns.
 ///
 /// Base plays the stretch and the return; the feel belongs to the caller.
-/// The default is tuned to feel like a `UIScrollView` bounce.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// By default (`None`), values are read live from `gpui::scroll_motion::motion_params()` (modified by ibis inc., K0156).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScrollBounceMotion {
-    tracking: f32,
-    response: Duration,
-}
-
-impl Default for ScrollBounceMotion {
-    /// Tuned to feel like a `UIScrollView` bounce; these are not UIKit constants.
-    fn default() -> Self {
-        Self {
-            tracking: 0.55,
-            response: Duration::from_millis(524),
-        }
-    }
+    tracking: Option<f32>,
+    response: Option<Duration>,
 }
 
 impl ScrollBounceMotion {
@@ -48,7 +39,7 @@ impl ScrollBounceMotion {
             tracking.is_finite() && tracking > 0.,
             "scroll bounce tracking must be finite and positive"
         );
-        self.tracking = tracking;
+        self.tracking = Some(tracking);
         self
     }
 
@@ -60,24 +51,20 @@ impl ScrollBounceMotion {
     /// critically damped, so it never crosses the edge. A zero response snaps
     /// the edge back on the spot.
     pub fn with_response(mut self, response: Duration) -> Self {
-        self.response = response;
+        self.response = Some(response);
         self
     }
 
     /// Fraction of finger travel the stretched edge follows at first.
     pub fn tracking(&self) -> f32 {
         self.tracking
+            .unwrap_or_else(|| gpui::scroll_motion::motion_params().rubber_band)
     }
 
     /// Time scale of the return once the finger lifts.
     pub fn response(&self) -> Duration {
         self.response
-    }
-
-    /// Undamped angular frequency of the return, or `None` when it snaps.
-    fn omega(&self) -> Option<f32> {
-        let seconds = self.response.as_secs_f32();
-        (seconds > 0.).then(|| std::f32::consts::TAU / seconds)
+            .unwrap_or_else(|| Duration::from_secs_f32(gpui::scroll_motion::motion_params().spring_period))
     }
 }
 
@@ -434,9 +421,7 @@ struct Physics {
 impl Physics {
     fn offset(&self) -> f32 {
         if self.dragging {
-            let d = self.extent.max(1.);
-            let tracking = self.motion.tracking;
-            self.position * tracking / (1. + tracking * self.position.abs() / d)
+            gpui::scroll_motion::rubber_band_signed_with(self.position, self.extent, self.motion.tracking())
         } else {
             self.position
         }
@@ -452,8 +437,11 @@ impl Physics {
             self.extent = extent.max(1.);
         }
         // Invert the rubber-band curve so grabbing a returning edge is continuous.
-        let tracking = self.motion.tracking;
-        self.position = offset / (tracking * (1. - offset.abs() / self.extent).max(0.01));
+        self.position = gpui::scroll_motion::rubber_band_inverse_signed_with(
+            offset,
+            self.extent,
+            self.motion.tracking(),
+        );
         self.velocity = 0.;
         self.dragging = true;
         self.suppress_momentum = false;
@@ -480,27 +468,17 @@ impl Physics {
         }
     }
 
-    /// Exact critically damped spring integration, independent of refresh rate.
+    /// Exact critically damped spring integration, independent of refresh rate (delegates to `gpui::scroll_motion`, K0156).
     fn step(&mut self, seconds: f32) -> bool {
         if self.dragging || self.position == 0. {
             return false;
         }
-        let Some(omega) = self.motion.omega() else {
-            self.position = 0.;
-            self.velocity = 0.;
-            return false;
-        };
-        let decay = (-omega * seconds).exp();
-        let c = self.velocity + omega * self.position;
-        self.position = (self.position + c * seconds) * decay;
-        self.velocity = (self.velocity - omega * c * seconds) * decay;
-        if self.position.abs() < 0.1 && self.velocity.abs() < 1. {
-            self.position = 0.;
-            self.velocity = 0.;
-            false
-        } else {
-            true
-        }
+        gpui::scroll_motion::spring_step_with_period(
+            &mut self.position,
+            &mut self.velocity,
+            seconds,
+            self.motion.response().as_secs_f32(),
+        )
     }
 }
 
