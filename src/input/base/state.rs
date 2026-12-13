@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-13, K0168): support popup/over-the-spot IME completion (`has_os_ime_composition`) in `enter_composition`.
 //! A text input field that allows the user to enter text.
 //!
 //! Based on the `Input` example from the `gpui` crate.
@@ -3217,13 +3218,23 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// via its official API before focus leaves. If the OS returns the committed text synchronously, it is
     /// inserted into this input immediately; otherwise (cancel-only or async IMEs, K0168 D1 option A) the
     /// marked text is kept in place and remembered in `ime_entered_on_blur` to deduplicate any late commit.
+    /// Also handles popup/over-the-spot IMEs (`window.has_os_ime_composition()`) that do not set `ime_marked_range`.
     pub fn enter_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(marked) = self.ime_marked_range else {
+        if self.ime_marked_range.is_none() && !window.has_os_ime_composition() {
             return;
-        };
+        }
         let os_committed = window
             .complete_ime_composition()
             .filter(|t| !t.is_empty());
+        let Some(marked) = self.ime_marked_range else {
+            if let Some(text) = os_committed {
+                self.ime_entered_on_blur = None;
+                self.replace_text_in_range(None, &text, window, cx);
+                self.ime_entered_on_blur = Some(text);
+                cx.emit(InputEvent::Change);
+            }
+            return;
+        };
         if let Some(text) = os_committed {
             self.ime_entered_on_blur = None;
             self.replace_text_in_range(None, &text, window, cx);
@@ -4042,7 +4053,11 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         }
         let selection_before = *self.active_selection();
 
-        self.ime_entered_on_blur = None;
+        // Modified by ibis inc. (K0168): only a non-empty new composition clears `ime_entered_on_blur`;
+        // an empty `PreeditDraw("")` arriving right before `Commit` after XIM `ResetIc` must not drop the guard.
+        if !new_text.is_empty() {
+            self.ime_entered_on_blur = None;
+        }
         let starts_composition = self.ime_marked_range.is_none();
         if starts_composition {
             self.undo_manager.begin_transaction();
