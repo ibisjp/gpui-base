@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-13, Web macOS select-all): added runtime `is_macos()` for wasm32 keybindings so macOS browsers use Command shortcuts while Windows/Linux browsers keep Ctrl shortcuts.
 //! Behavior and infrastructure foundations for GPUI applications.
 //!
 //! Primitives deliberately avoid presentation styles. Layout, positioning,
@@ -208,6 +209,31 @@ use gpui::App;
 #[inline]
 pub const fn is_mobile() -> bool {
     cfg!(any(target_os = "ios", target_os = "android"))
+}
+
+/// Returns whether runtime keybindings should use macOS conventions (`Cmd` + Emacs `Ctrl+A`/`E`).
+///
+/// On native targets this matches `cfg!(target_os = "macos")`; on `wasm32` it inspects
+/// `navigator.platform` and `navigator.userAgent` (same predicate as `ibis-office-shell::web::is_mac`
+/// and `gpui-pre-web::is_mac_platform`).
+#[inline]
+pub fn is_macos() -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        let navigator = js_sys::Reflect::get(&js_sys::global(), &wasm_bindgen::JsValue::from_str("navigator")).ok();
+        let field = |name: &str| {
+            navigator
+                .as_ref()
+                .and_then(|nav| js_sys::Reflect::get(nav, &wasm_bindgen::JsValue::from_str(name)).ok())
+                .and_then(|value| value.as_string())
+                .unwrap_or_default()
+        };
+        field("platform").contains("Mac") || field("userAgent").contains("Mac")
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        cfg!(target_os = "macos")
+    }
 }
 
 /// Initializes global infrastructure owned by the base layer.

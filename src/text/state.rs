@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-13, Web macOS select-all): switched `TextView` keybindings from compile-time `#[cfg(target_os = "macos")]` to runtime `keybindings(crate::is_macos())`.
 use futures::Stream as _;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
@@ -39,17 +40,23 @@ const MAX_COALESCED_UPDATES_PER_PARSE: usize = 64;
 // amount of source parsed synchronously on the UI thread.
 const MAX_SYNC_FULL_REPLACE_BYTES: usize = 4 * 1024;
 
+/// Build the `TextView` context keybindings for the given runtime platform (`is_mac`).
+pub fn keybindings(is_mac: bool) -> Vec<KeyBinding> {
+    if is_mac {
+        vec![
+            KeyBinding::new("cmd-c", input::Copy, Some(CONTEXT)),
+            KeyBinding::new("cmd-a", input::SelectAll, Some(CONTEXT)),
+        ]
+    } else {
+        vec![
+            KeyBinding::new("ctrl-c", input::Copy, Some(CONTEXT)),
+            KeyBinding::new("ctrl-a", input::SelectAll, Some(CONTEXT)),
+        ]
+    }
+}
+
 pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys(vec![
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-c", input::Copy, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-c", input::Copy, Some(CONTEXT)),
-        #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-a", input::SelectAll, Some(CONTEXT)),
-        #[cfg(not(target_os = "macos"))]
-        KeyBinding::new("ctrl-a", input::SelectAll, Some(CONTEXT)),
-    ]);
+    cx.bind_keys(keybindings(crate::is_macos()));
 }
 
 /// The content format of the text view.
@@ -1641,5 +1648,31 @@ mod tests {
             assert_eq!(node.name(), "ticker");
             assert_eq!(node.data::<String>().map(String::as_str), Some("TSLA.US"));
         });
+    }
+
+    #[test]
+    fn web_macos_text_view_keybindings_match_runtime_platform() {
+        use gpui::Action as _;
+        let has = |bindings: &[KeyBinding], stroke: &str, action_name: &str| {
+            let expected = gpui::Keystroke::parse(stroke).unwrap();
+            bindings.iter().any(|b| {
+                b.action().name() == action_name
+                    && b.keystrokes().len() == 1
+                    && b.keystrokes()[0].inner().key == expected.key
+                    && b.keystrokes()[0].inner().modifiers == expected.modifiers
+            })
+        };
+
+        let mac = super::keybindings(true);
+        assert!(has(&mac, "cmd-a", input::SelectAll.name()));
+        assert!(has(&mac, "cmd-c", input::Copy.name()));
+        assert!(!has(&mac, "ctrl-a", input::SelectAll.name()));
+        assert!(!has(&mac, "ctrl-c", input::Copy.name()));
+
+        let non_mac = super::keybindings(false);
+        assert!(has(&non_mac, "ctrl-a", input::SelectAll.name()));
+        assert!(has(&non_mac, "ctrl-c", input::Copy.name()));
+        assert!(!has(&non_mac, "cmd-a", input::SelectAll.name()));
+        assert!(!has(&non_mac, "cmd-c", input::Copy.name()));
     }
 }
