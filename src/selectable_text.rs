@@ -78,6 +78,13 @@ impl SelectableText {
         color: Hsla,
         window: &mut Window,
     ) {
+        // Modified by ibis inc.: right to left text is the boxes its letters are seen in, not what is between the ends.
+        if layout.has_right_to_left() {
+            for seen in layout.range_bounds(range) {
+                window.paint_quad(gpui::fill(seen, color));
+            }
+            return;
+        }
         let (Some(start), Some(end)) = (
             layout.position_for_index(range.start),
             layout.position_for_index(range.end),

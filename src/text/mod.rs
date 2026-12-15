@@ -1,3 +1,4 @@
+// Modified by ibis inc. for ibisOffice (2026-12-16, K0129): `seen_in_right_to_left_text` is used by the selectable text too.
 mod document;
 mod format;
 mod inline;
@@ -17,6 +18,7 @@ mod text_view;
 mod utils;
 
 use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
+pub(crate) use inline::seen_in_right_to_left_text;
 pub use inline_element::*;
 pub use markdown_ext::*;
 pub use node::{CodeBlock, TableData};

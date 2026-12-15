@@ -432,6 +432,10 @@ fn selection_range_for_run(
             .position_for_index(next_offset)
             .filter(|next| next.y == position.y)
             .map_or_else(|| line_height.half(), |next| next.x - position.x);
+        // Modified by ibis inc.: where the character is seen, in text with right to left text.
+        let seen = crate::text::seen_in_right_to_left_text(&run.layout, offset..next_offset);
+        let (position, char_width) =
+            seen.map_or((position, char_width), |seen| (seen.origin, seen.size.width));
 
         if point_in_selection_band(
             position,

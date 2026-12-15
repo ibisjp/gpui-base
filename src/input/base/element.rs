@@ -707,6 +707,40 @@ impl<M: InputModeKind> TextElement<M> {
         let start_ix = range.start;
         let end_ix = range.end;
 
+        // Modified by ibis inc.: a range with right to left text is the boxes its letters are seen in, not what is between its ends.
+        let in_range = |start: &usize, len: usize| *start < end_ix && start + len > start_ix;
+        if last_layout
+            .visible_line_byte_offsets
+            .iter()
+            .zip(lines.iter())
+            .any(|(start, line)| in_range(start, line.len()) && line.has_right_to_left())
+        {
+            let mut builder = gpui::PathBuilder::fill();
+            let mut top = visible_top;
+            for (start, line) in last_layout
+                .visible_line_byte_offsets
+                .iter()
+                .zip(lines.iter())
+            {
+                let origin = bounds.origin + point(line_number_width, top);
+                let within = start_ix.saturating_sub(*start)..end_ix.saturating_sub(*start);
+                let mut boxes = line.range_bounds(within, last_layout);
+                if line.len() == 0 && (start_ix..end_ix).contains(start) {
+                    boxes.push(Bounds::new(point(px(0.), px(0.)), size(px(6.), line_height)));
+                }
+                for seen in boxes {
+                    let seen = seen + origin;
+                    builder.move_to(seen.origin);
+                    builder.line_to(seen.top_right());
+                    builder.line_to(seen.bottom_right());
+                    builder.line_to(seen.bottom_left());
+                    builder.close();
+                }
+                top += line.size(line_height).height;
+            }
+            return builder.build().ok();
+        }
+
         // Start from visible_top (which already accounts for all lines before visible range)
         let mut offset_y = visible_top;
         let mut line_corners = vec![];

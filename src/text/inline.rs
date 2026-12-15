@@ -532,6 +532,14 @@ impl Inline {
                     char_width = next_pos.x - pos.x;
                 }
             }
+            // Modified by ibis inc.: where the character is seen, in text with right to left text.
+            let pos = match seen_in_right_to_left_text(text_layout, offset..next_offset) {
+                Some(seen) => {
+                    char_width = seen.size.width;
+                    seen.origin
+                }
+                None => pos,
+            };
 
             let selection_pos = self
                 .selection_bounds
@@ -594,7 +602,7 @@ impl Inline {
             let row_ends = line
                 .wrap_boundaries
                 .iter()
-                .map(|boundary| layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index)
+                .map(|boundary| layout.index_of_boundary(boundary))
                 .chain([line.len()]);
             for row_end in row_ends {
                 let mut width = layout.x_for_index(row_end) - layout.x_for_index(row_start);
@@ -649,6 +657,13 @@ impl Inline {
         let mut end = selection.end;
         if end < start {
             std::mem::swap(&mut start, &mut end);
+        }
+        // Modified by ibis inc.: right to left text is the boxes its letters are seen in, not what is between the ends.
+        if text_layout.has_right_to_left() {
+            for seen in text_layout.range_bounds(start..end) {
+                window.paint_quad(gpui::fill(seen, color));
+            }
+            return;
         }
         let Some(start_position) = text_layout.position_for_index(start) else {
             return;
@@ -710,6 +725,18 @@ impl Inline {
             ));
         }
     }
+}
+
+/// The box the character `range` is seen in, when `layout` has right to left text.
+/// Added by ibis inc.
+pub(crate) fn seen_in_right_to_left_text(
+    layout: &TextLayout,
+    range: std::ops::Range<usize>,
+) -> Option<Bounds<Pixels>> {
+    if !layout.has_right_to_left() {
+        return None;
+    }
+    layout.range_bounds(range).first().copied()
 }
 
 impl IntoElement for Inline {

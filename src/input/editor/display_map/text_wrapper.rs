@@ -598,8 +598,12 @@ impl LineLayout {
             for (relative_offset, c) in wrapped_line.text.char_indices() {
                 if matches!(c, ' ' | '\t') {
                     let is_tab = c == '\t';
-                    let start_x = wrapped_line.x_for_index(relative_offset);
-                    let end_x = wrapped_line.x_for_index(relative_offset + c.len_utf8());
+                    // Modified by ibis inc.: where it is seen (the line can have right to left text).
+                    let (start_x, end_x) = wrapped_line
+                        .visual_spans(relative_offset..relative_offset + c.len_utf8())
+                        .first()
+                        .copied()
+                        .unwrap_or_default();
                     // Center the indicator in the actual character's space
                     let x_position = if c == ' ' {
                         (start_x + end_x).half() - space_indicator_offset
@@ -651,7 +655,8 @@ impl LineLayout {
             };
 
             if matches {
-                let x = line.x_for_index(offset.saturating_sub(acc_len))
+                // Modified by ibis inc.: where the caret is seen (at the right of a right to left letter).
+                let x = line.caret_x_for_index(offset.saturating_sub(acc_len))
                     + x_offset
                     + self.line_indent(i);
                 return Some(point(x, offset_y));
@@ -664,6 +669,37 @@ impl LineLayout {
         }
 
         None
+    }
+
+    /// Whether the line has right to left text, so that a range of it is not always seen as what is between its ends.
+    /// Added by ibis inc.
+    pub(crate) fn has_right_to_left(&self) -> bool {
+        self.wrapped_lines.iter().any(|line| !line.bidi.is_empty())
+    }
+
+    /// Where the bytes of `range` (of this line) are seen: the boxes of them, relative to the top-left corner of this line layout.
+    /// Added by ibis inc.
+    pub(crate) fn range_bounds(
+        &self,
+        range: Range<usize>,
+        last_layout: &LastLayout,
+    ) -> Vec<Bounds<Pixels>> {
+        let x_offset = last_layout.alignment_offset(self.longest_width);
+        let mut found = Vec::new();
+        let mut start = 0;
+        for (i, line) in self.wrapped_lines.iter().enumerate() {
+            let end = start + line.len;
+            let within = range.start.clamp(start, end) - start..range.end.clamp(start, end) - start;
+            let left = x_offset + self.line_indent(i);
+            for (x0, x1) in line.visual_spans(within) {
+                found.push(Bounds::new(
+                    point(left + x0, i as f32 * last_layout.line_height),
+                    size(x1 - x0, last_layout.line_height),
+                ));
+            }
+            start = end;
+        }
+        found
     }
 
     /// Get the closest index for the given x in this line layout.
@@ -845,16 +881,16 @@ impl LineLayout {
                     continue;
                 }
                 let origin_x = pos.x + x_offset + self.line_indent(ix);
-                let x0 = origin_x + line.x_for_index(start - acc_len);
-                let x1 = origin_x + line.x_for_index(end - acc_len);
-                let mut x = x0;
-                while x < x1 {
-                    let w = (*thickness).min(x1 - x);
-                    window.paint_quad(fill(
-                        Bounds::new(point(x, y), size(w, *thickness)),
-                        color,
-                    ));
-                    x += *thickness * 2.;
+                for (x0, x1) in line.visual_spans(start - acc_len..end - acc_len) {
+                    let (mut x, x1) = (origin_x + x0, origin_x + x1);
+                    while x < x1 {
+                        let w = (*thickness).min(x1 - x);
+                        window.paint_quad(fill(
+                            Bounds::new(point(x, y), size(w, *thickness)),
+                            color,
+                        ));
+                        x += *thickness * 2.;
+                    }
                 }
             }
             acc_len = row_end;
