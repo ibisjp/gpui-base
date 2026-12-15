@@ -1,3 +1,4 @@
+// Modified by ibis inc. (2026-12-15, ibisOffice #417 T23): add accessibility_label to Slider so assistive technologies (UIA/VoiceOver/AT-SPI) receive a non-empty Name.
 use crate::TestSupportExt as _;
 use std::ops::Range;
 
@@ -5,7 +6,7 @@ use gpui::{
     AccessibleAction, Along, AnyElement, App, AppContext as _, Axis, Bounds, Context, Div,
     DragMoveEvent, Empty, Entity, EntityId, EventEmitter, InteractiveElement, IntoElement,
     MouseButton, MouseDownEvent, Orientation, ParentElement, Pixels, Point, Render, RenderOnce,
-    Role, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+    Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
@@ -418,6 +419,7 @@ pub struct Slider {
     state: Entity<SliderState>,
     axis: Axis,
     disabled: bool,
+    accessibility_label: Option<SharedString>,
     base: Div,
     children: Vec<AnyElement>,
 }
@@ -428,6 +430,7 @@ impl Slider {
             state: state.clone(),
             axis: Axis::Horizontal,
             disabled: false,
+            accessibility_label: None,
             base: div(),
             children: Vec::new(),
         }
@@ -450,6 +453,15 @@ impl Slider {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Set the accessible name announced by screen readers and UI Automation.
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
+        if !label.is_empty() {
+            self.accessibility_label = Some(label);
+        }
         self
     }
 }
@@ -477,6 +489,7 @@ impl RenderOnce for Slider {
             .id(("slider", entity_id))
             .test_support()
             .role(Role::Slider)
+            .when_some(self.accessibility_label, |this, label| this.aria_label(label))
             .aria_numeric_value(state.value().end() as f64)
             .aria_min_numeric_value(state.min_value() as f64)
             .aria_max_numeric_value(state.max_value() as f64)
