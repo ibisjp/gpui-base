@@ -1,4 +1,5 @@
 // Modified by ibis inc. for ibisOffice (2026-12-13, K0168): support popup/over-the-spot IME completion (`has_os_ime_composition`) in `enter_composition`.
+// Modified by ibis inc. for ibisOffice (2026-12-19, #458): `line_break_mark`, a single-line input that keeps line breaks as a mark.
 // Modified by ibis inc. for ibisOffice (2026-12-13, Web macOS select-all): switched `Input` keybindings from compile-time `#[cfg(target_os = "macos")]` to runtime `keybindings(crate::is_macos())`, and delegated `wasm32` paste to browser DOM `paste` events via `EntityInputHandler::paste`.
 //! A text input field that allows the user to enter text.
 //!
@@ -351,6 +352,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) readonly: bool,
     pub(crate) text_align: TextAlign,
     pub(super) masked: bool,
+    /// Modified by ibis inc. (#458): a single-line input that keeps line breaks (the find field of a spreadsheet): each `\n` is held as
+    /// this mark, so the field stays one line and shows where the breaks are; `value` and copying give the `\n`s back.
+    pub(super) line_break_mark: Option<char>,
     pub(super) clean_on_escape: bool,
     pub(super) submit_on_enter: bool,
     pub(super) show_whitespaces: bool,
@@ -680,6 +684,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             readonly: false,
             text_align: TextAlign::Left,
             masked: false,
+            line_break_mark: None,
             clean_on_escape: false,
             submit_on_enter: false,
             show_whitespaces: false,
@@ -880,6 +885,9 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.undo_manager.set_ignoring(true);
         self.emit_events = false;
+        // Modified by ibis inc. (#458): the breaks of an input that keeps them, as its mark.
+        let value: SharedString = value.into();
+        let value: SharedString = self.breaks_to_marks(&value).into_owned().into();
         self.replace_text(value, window, cx);
         self.undo_manager.set_ignoring(false);
         self.emit_events = true;
@@ -936,6 +944,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         let text: SharedString = text.into();
+        // Modified by ibis inc. (#458): the breaks of an input that keeps them, as its mark.
+        let text: SharedString = self.breaks_to_marks(&text).into_owned().into();
         self.with_edits_allowed(|this| {
             this.undo_manager.set_pending_intent(EditIntent::Atomic);
             let range_utf16 = this.range_to_utf16(&(this.cursor()..this.cursor()));
@@ -1173,7 +1183,12 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// The string is materialized on each call. See [`Self::text`] for the
     /// [`Rope`] the state owns, which is borrowed and costs nothing to read.
     pub fn value(&self) -> SharedString {
-        SharedString::new(self.text.to_string())
+        let text = self.text.to_string();
+        // Modified by ibis inc. (#458): the line break marks are the `\n`s they hold.
+        match self.line_break_mark {
+            Some(mark) if text.contains(mark) => SharedString::new(text.replace(mark, "\n")),
+            _ => SharedString::new(text),
+        }
     }
 
     /// Return the portion of the value within the input field that
@@ -2548,12 +2563,29 @@ impl<M: InputModeKind> InputBaseState<M> {
             .collect()
     }
 
+    /// Modified by ibis inc. (#458): `text` with each line break (`\n`, `\r\n` or `\r`) as the mark of an input that keeps them (`line_break_mark`).
+    fn breaks_to_marks<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        match self.line_break_mark {
+            Some(mark) if text.contains(['\n', '\r']) => Cow::Owned(text.replace("\r\n", "\n").replace(['\n', '\r'], &mark.to_string())),
+            _ => Cow::Borrowed(text),
+        }
+    }
+
+    /// Modified by ibis inc. (#458): `selected_texts` with the line break marks (`line_break_mark`) as the `\n`s they hold.
+    fn selected_texts_with_breaks(&self) -> Vec<String> {
+        let texts = self.selected_texts();
+        match self.line_break_mark {
+            Some(mark) => texts.into_iter().map(|t| t.replace(mark, "\n")).collect(),
+            None => texts,
+        }
+    }
+
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if !self.is_copyable() {
             return;
         }
 
-        let texts = self.selected_texts();
+        let texts = self.selected_texts_with_breaks();
 
         cx.write_to_clipboard(ClipboardItem::new_string(texts.join("\n")));
     }
@@ -2563,7 +2595,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let texts = self.selected_texts();
+        let texts = self.selected_texts_with_breaks();
 
         cx.write_to_clipboard(ClipboardItem::new_string(texts.join("\n")));
 
@@ -2598,7 +2630,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
 
         if !self.is_multi_line() {
-            new_text = new_text.replace('\n', "");
+            // Modified by ibis inc. (#458): an input that keeps line breaks holds them as its mark.
+            new_text = match self.line_break_mark {
+                Some(_) => self.breaks_to_marks(&new_text).into_owned(),
+                None => new_text.replace('\n', ""),
+            };
             self.replace_text_in_range_silent(None, &new_text, window, cx);
             self.scroll_to(self.cursor(), None, cx);
             return;
@@ -3358,6 +3394,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         };
 
         if self.is_single_line() && normalized.contains(['\n', '\r']) {
+            // Modified by ibis inc. (#458): typed text (the platform sends Enter as a break too) never puts a break; an input that keeps them gets
+            // them from `insert`, a paste and `set_value` (`breaks_to_marks`).
             Cow::Owned(normalized.replace(['\n', '\r'], ""))
         } else {
             normalized
@@ -9237,6 +9275,12 @@ impl InputBaseState<crate::input::InputMode> {
     /// Set with password masked state.
     pub fn masked(mut self, masked: bool) -> Self {
         self.masked = masked;
+        self
+    }
+
+    /// Modified by ibis inc. (#458): a single-line input that keeps line breaks, each shown as `mark` (`line_break_mark`).
+    pub fn line_break_mark(mut self, mark: char) -> Self {
+        self.line_break_mark = Some(mark);
         self
     }
 
