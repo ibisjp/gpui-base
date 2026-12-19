@@ -22,6 +22,9 @@ use std::rc::Rc;
 use sum_tree::Bias;
 use unicode_segmentation::*;
 
+/// Modified by ibis inc. (#458): how an input that keeps line breaks (`line_break_mark`) holds and shows a carriage return (␍).
+const CARRIAGE_RETURN_MARK: char = '\u{240D}';
+
 use super::{
     DiagnosticSet, DisplayMap, InputContextMenuCapabilities, InputEditorStyle,
     InputHighlighterFactory, MASK_CHAR, MaskPattern, NativeMenu, NumberStep, WrappingIndent,
@@ -1183,12 +1186,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// The string is materialized on each call. See [`Self::text`] for the
     /// [`Rope`] the state owns, which is borrowed and costs nothing to read.
     pub fn value(&self) -> SharedString {
-        let text = self.text.to_string();
-        // Modified by ibis inc. (#458): the line break marks are the `\n`s they hold.
-        match self.line_break_mark {
-            Some(mark) if text.contains(mark) => SharedString::new(text.replace(mark, "\n")),
-            _ => SharedString::new(text),
-        }
+        // Modified by ibis inc. (#458): the line break marks are the `\n`s (and `\r`s) they hold.
+        SharedString::new(self.marks_to_breaks(self.text.to_string()))
     }
 
     /// Return the portion of the value within the input field that
@@ -2566,18 +2565,23 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Modified by ibis inc. (#458): `text` with each line break (`\n`, `\r\n` or `\r`) as the mark of an input that keeps them (`line_break_mark`).
     fn breaks_to_marks<'a>(&self, text: &'a str) -> Cow<'a, str> {
         match self.line_break_mark {
-            Some(mark) if text.contains(['\n', '\r']) => Cow::Owned(text.replace("\r\n", "\n").replace(['\n', '\r'], &mark.to_string())),
+            // A `\r` stays a `\r` (held as `CARRIAGE_RETURN_MARK`), as Excel keeps the CR LF of a pasted text: it does not match a cell's LF.
+            Some(mark) if text.contains(['\n', '\r']) => Cow::Owned(text.replace('\n', &mark.to_string()).replace('\r', &CARRIAGE_RETURN_MARK.to_string())),
             _ => Cow::Borrowed(text),
+        }
+    }
+
+    /// Modified by ibis inc. (#458): `text` with the marks of an input that keeps line breaks as the `\n`s and `\r`s they hold.
+    fn marks_to_breaks(&self, text: String) -> String {
+        match self.line_break_mark {
+            Some(mark) if text.contains([mark, CARRIAGE_RETURN_MARK]) => text.replace(mark, "\n").replace(CARRIAGE_RETURN_MARK, "\r"),
+            _ => text,
         }
     }
 
     /// Modified by ibis inc. (#458): `selected_texts` with the line break marks (`line_break_mark`) as the `\n`s they hold.
     fn selected_texts_with_breaks(&self) -> Vec<String> {
-        let texts = self.selected_texts();
-        match self.line_break_mark {
-            Some(mark) => texts.into_iter().map(|t| t.replace(mark, "\n")).collect(),
-            None => texts,
-        }
+        self.selected_texts().into_iter().map(|t| self.marks_to_breaks(t)).collect()
     }
 
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -9278,7 +9282,7 @@ impl InputBaseState<crate::input::InputMode> {
         self
     }
 
-    /// Modified by ibis inc. (#458): a single-line input that keeps line breaks, each shown as `mark` (`line_break_mark`).
+    /// Modified by ibis inc. (#458): a single-line input that keeps line breaks, each `\n` shown as `mark` and each `\r` as `CARRIAGE_RETURN_MARK` (`line_break_mark`).
     pub fn line_break_mark(mut self, mark: char) -> Self {
         self.line_break_mark = Some(mark);
         self
