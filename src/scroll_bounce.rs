@@ -1,4 +1,6 @@
 // Modified by ibis inc. for ibisOffice (2026-12-13, K0156): delegate rubber-band and return-spring physics and default tokens to `gpui::scroll_motion`.
+// Modified by ibis inc. for ibisOffice (2026-12-20, K0287): the released edge returns on the executor's clock (16 ms steps), not only when another frame is drawn.
+// Modified by ibis inc. for ibisOffice (2026-12-20, K0287): a packet with no move along the edge's axis is not held back from the other edge; a new touch ends the hold on momentum.
 //! Boundary displacement only: the list keeps its clamped logical position.
 
 use crate::{OngoingScrollExt as _, ScrollbarHandle};
@@ -159,6 +161,67 @@ struct State {
     physics: Physics,
     sampled_at: Option<Instant>,
     ongoing_scroll: OngoingScroll,
+    /// Steps the return every 16 ms on the executor's clock while the released edge is away from its end (modified by ibis inc., ibisOffice K0287): a frame is drawn
+    /// only when something asks for one, and `request_animation_frame` alone left the edge standing whenever no other event drew (a fake clock, packets held back).
+    returning: Option<gpui::Task<()>>,
+}
+
+/// The interval of the return's steps (the momentum's in `gpui::Window`, one 60 Hz frame).
+const RETURN_STEP: Duration = Duration::from_millis(16);
+
+/// Step the released edge from the time it was last stepped (modified by ibis inc., ibisOffice K0287); true while it is still on its way.
+fn step_return(state: &mut State, now: Instant) -> bool {
+    let elapsed = state
+        .sampled_at
+        .replace(now)
+        .map_or(0., |at| now.duration_since(at).as_secs_f32());
+    state.physics.step(elapsed)
+}
+
+/// Make sure the released edge goes on returning without waiting for someone else's frame (modified by ibis inc., ibisOffice K0287): every [`RETURN_STEP`] on
+/// the executor's clock the spring is stepped, the stretch written, and the view drawn again, until the edge is back (`Physics::step` false). A frame drawn meanwhile steps
+/// it too, from the same `sampled_at`, so the spring's time is the clock's whoever steps it.
+fn keep_returning(
+    state: &Rc<RefCell<State>>,
+    displacement: Option<Rc<std::cell::Cell<f32>>>,
+    view: gpui::EntityId,
+    window: &Window,
+    cx: &App,
+) {
+    {
+        let state = state.borrow();
+        if state.returning.is_some() || state.physics.dragging || state.physics.position == 0. {
+            return;
+        }
+    }
+    let weak = Rc::downgrade(state);
+    let task = window.spawn(cx, async move |cx| {
+        loop {
+            cx.background_executor().timer(RETURN_STEP).await;
+            // The element gone (its state dropped): nothing to return.
+            let Some(state) = weak.upgrade() else { return };
+            let more = cx
+                .update(|_, cx| {
+                    let now = cx.background_executor().now();
+                    let mut s = state.borrow_mut();
+                    let more = step_return(&mut s, now);
+                    let offset = s.physics.offset();
+                    drop(s);
+                    if let Some(cell) = &displacement {
+                        cell.set(offset);
+                    }
+                    cx.notify(view);
+                    more
+                })
+                // The window closed: there is nothing to draw the edge in, and nothing to wait for.
+                .unwrap_or(false);
+            if !more {
+                state.borrow_mut().returning = None;
+                return;
+            }
+        }
+    });
+    state.borrow_mut().returning = Some(task);
 }
 
 /// `ScrollbarHandle` has no `max_offset`; recover it from the definition
@@ -246,15 +309,12 @@ impl Element for ScrollBounce {
             state.physics.motion = self.motion;
             // The executor's clock (a test's fake clock moves it; ibis inc., ibisOffice K0065).
             let now = cx.background_executor().now();
-            let elapsed = state
-                .sampled_at
-                .replace(now)
-                .map_or(0., |at| now.duration_since(at).as_secs_f32());
-            if state.physics.step(elapsed) {
+            if step_return(&mut state, now) {
                 window.request_animation_frame();
             }
             state.physics.offset()
         };
+        keep_returning(&state, self.displacement.clone(), window.current_view(), window, cx);
         if let Some(cell) = &self.displacement {
             cell.set(offset);
         }
@@ -306,6 +366,7 @@ impl Element for ScrollBounce {
                 if touch_only && event.touch_fingers == 0 {
                     return;
                 }
+                let state_rc = state.clone();
                 let mut state = state.borrow_mut();
                 // Lock the gesture to the axis it started on, so a diagonal
                 // swipe cannot wobble out of the stretch from one packet to
@@ -319,9 +380,17 @@ impl Element for ScrollBounce {
                     Axis::Vertical => (delta.y, delta.x),
                     Axis::Horizontal => (delta.x, delta.y),
                 };
+                // A new touch takes over, whichever axis it goes along: the momentum this edge held back is over (modified by ibis inc., ibisOffice K0287;
+                // a swipe across left the stretch down holding back every later packet with no move of its own, the Ended of the swipe across among them).
+                if phase == DispatchPhase::Capture && event.touch_phase == TouchPhase::Started {
+                    state.physics.suppress_momentum = false;
+                }
                 if cross.abs() > main.abs() {
                     return;
                 }
+                // Nothing along this axis (a packet of the other axis's gesture, a release where the fingers stopped): this edge takes what it needs from it and lets
+                // it go on to the other edge, which may be the one it is for (modified by ibis inc., ibisOffice K0287).
+                let moves = main.as_f32() != 0.;
                 let ended = matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
                 let mut scrolled = false;
                 let mut changed = false;
@@ -331,7 +400,9 @@ impl Element for ScrollBounce {
                         state.physics.begin(extent);
                     }
                     if state.physics.suppress_momentum {
-                        cx.stop_propagation();
+                        if moves {
+                            cx.stop_propagation();
+                        }
                         return;
                     }
                     if state.physics.offset() != 0. {
@@ -346,7 +417,9 @@ impl Element for ScrollBounce {
                             state.physics.release();
                         }
                         changed = true;
-                        cx.stop_propagation();
+                        if moves {
+                            cx.stop_propagation();
+                        }
                     } else if ended {
                         state.physics.release();
                     }
@@ -396,6 +469,8 @@ impl Element for ScrollBounce {
                 drop(state);
                 if changed {
                     cx.notify(view);
+                    // Released away from its end: it returns now, whether or not anything else draws (ibis inc., ibisOffice K0287).
+                    keep_returning(&state_rc, displacement.clone(), view, window, cx);
                 }
                 if scrolled && let Some(handler) = &on_scroll {
                     handler(window, cx);
