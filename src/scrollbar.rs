@@ -1630,6 +1630,10 @@ impl Element for Scrollbar {
                     }
                     radius = clamp_thumb_radius(radius, state.thumb_fill_bounds);
                     let bounds = state.bounds;
+                    // Modified by ibis inc.: a press on what lies over the bar (a dialog, a menu) is not the bar's.
+                    // The bar is asked for its hitbox, which an occluding one in front takes the place from, and not
+                    // only for its rectangle. A drag that has begun goes on wherever the pointer is.
+                    let bar_hitbox = state.bar_hitbox.clone();
                     let thumb_bounds = state.thumb_bounds;
                     let geometry = state.geometry;
                     let active_geometry = state.active_geometry;
@@ -1699,6 +1703,7 @@ impl Element for Scrollbar {
                     window.on_mouse_event({
                         let state = scrollbar_state.clone();
                         let scroll_handle = self.scroll_handle.clone();
+                        let bar_hitbox = bar_hitbox.clone();
                         let max_fps_duration = Duration::from_secs_f64(1. / self.max_fps as f64);
                         move |event: &TouchDragEvent, phase, window, cx| {
                             if !phase.bubble() {
@@ -1708,6 +1713,7 @@ impl Element for Scrollbar {
                                 if !is_visible
                                     || window.default_prevented()
                                     || !thumb_bounds.contains(&event.start_position)
+                                    || !bar_hitbox.is_hovered_at(event.start_position, window)
                                 {
                                     return;
                                 }
@@ -1751,9 +1757,13 @@ impl Element for Scrollbar {
                         window.on_mouse_event({
                             let state = scrollbar_state.clone();
                             let scroll_handle = self.scroll_handle.clone();
+                            let bar_hitbox = bar_hitbox.clone();
 
-                            move |event: &MouseDownEvent, phase, _, cx| {
-                                if phase.bubble() && bounds.contains(&event.position) {
+                            move |event: &MouseDownEvent, phase, window, cx| {
+                                if phase.bubble()
+                                    && bounds.contains(&event.position)
+                                    && bar_hitbox.is_hovered_at(event.position, window)
+                                {
                                     cx.stop_propagation();
 
                                     if thumb_bounds.contains(&event.position) {
@@ -1799,8 +1809,9 @@ impl Element for Scrollbar {
                             // When is hover to show mode or it was visible,
                             // we need to update the hovered state and increase the last_scroll_time.
                             let need_hover_to_update = is_hover_to_show || is_visible;
+                            let is_topmost = bar_hitbox.is_hovered_at(event.position, window);
                             // Update hovered state for scrollbar
-                            if bounds.contains(&event.position) && need_hover_to_update {
+                            if is_topmost && bounds.contains(&event.position) && need_hover_to_update {
                                 let hover_changed = state.get().hovered_axis != Some(axis);
                                 state.set(state.get().with_hovered(Some(axis), Instant::now()));
                                 notify |= hover_changed;
@@ -1810,7 +1821,8 @@ impl Element for Scrollbar {
                             }
 
                             // Update hovered state for scrollbar thumb
-                            if tracks_thumb_hover(mode, is_visible)
+                            if is_topmost
+                                && tracks_thumb_hover(mode, is_visible)
                                 && thumb_bounds.contains(&event.position)
                             {
                                 if state.get().hovered_on_thumb != Some(axis) {
@@ -1889,8 +1901,8 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use gpui::{
-        Context, Modifiers, MouseButton, ParentElement as _, Render, Styled as _, TestAppContext,
-        VisualTestContext, div,
+        Context, InteractiveElement as _, Modifiers, MouseButton, ParentElement as _, Render,
+        Styled as _, TestAppContext, VisualTestContext, div,
     };
 
     #[test]
@@ -2920,5 +2932,95 @@ mod tests {
 
         assert_eq!(handle.drag_starts.get(), 1);
         assert_eq!(handle.drag_ends.get(), 1);
+    }
+
+    /// A dialog's button over the lower half of the bars, as a deferred layer that occludes what is under it.
+    struct CoveredHarness {
+        handle: TestHandle,
+        axis: ScrollbarAxis,
+        pressed: Rc<Cell<usize>>,
+    }
+
+    impl Render for CoveredHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let pressed = self.pressed.clone();
+            let cover = div().absolute().occlude().on_mouse_down(MouseButton::Left, move |_, _, _| {
+                pressed.set(pressed.get() + 1);
+            });
+            let cover = if self.axis == ScrollbarAxis::Vertical {
+                cover.left(px(40.)).top(px(50.)).w(px(60.)).h(px(50.))
+            } else {
+                cover.left(px(50.)).top(px(40.)).w(px(50.)).h(px(60.))
+            };
+            div()
+                .relative()
+                .size(px(100.))
+                .child(Scrollbar::new(&self.handle).axis(self.axis).mode(ScrollbarMode::Always))
+                .child(gpui::deferred(cover))
+        }
+    }
+
+    /// ibisOffice K0325: the button of a dialog over a scrollbar did not answer, as the bar took the press.
+    #[gpui::test]
+    fn a_press_on_what_covers_the_bar_is_not_the_bars(cx: &mut TestAppContext) {
+        for axis in [ScrollbarAxis::Vertical, ScrollbarAxis::Horizontal] {
+            // (The thumb is under the cover with the content at its end, and in the free half with it at its start.)
+            for scrolled in [false, true] {
+                let at = |along: f32| {
+                    if axis == ScrollbarAxis::Vertical {
+                        point(px(95.), px(along))
+                    } else {
+                        point(px(along), px(95.))
+                    }
+                };
+                let handle = TestHandle::new(size(px(200.), px(200.)));
+                if scrolled {
+                    handle.set_offset(if axis == ScrollbarAxis::Vertical {
+                        point(px(0.), px(-100.))
+                    } else {
+                        point(px(-100.), px(0.))
+                    });
+                }
+                let before = handle.offset();
+                let pressed = Rc::new(Cell::new(0));
+                let (_, cx) = cx.add_window_view({
+                    let (handle, pressed) = (handle.clone(), pressed.clone());
+                    move |_, _| CoveredHarness { handle, axis, pressed }
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+
+                cx.simulate_click(at(75.), Modifiers::default());
+                assert_eq!(pressed.get(), 1, "{axis:?} scrolled={scrolled}: the button is pressed");
+                assert_eq!(handle.offset(), before, "{axis:?} scrolled={scrolled}: the bar is not");
+                for (phase, along) in [
+                    (TouchPhase::Started, 75.),
+                    (TouchPhase::Moved, 60.),
+                    (TouchPhase::Ended, 60.),
+                ] {
+                    cx.simulate_event(TouchDragEvent {
+                        phase,
+                        start_position: at(75.),
+                        position: at(along),
+                    });
+                }
+                assert_eq!(handle.offset(), before, "{axis:?} scrolled={scrolled}: a finger on it");
+                assert_eq!(handle.drag_starts.get(), 0);
+
+                // The part that is not covered works, and a drag that began there goes on over the cover.
+                cx.simulate_mouse_down(at(25.), MouseButton::Left, Modifiers::default());
+                cx.simulate_mouse_move(at(25.), Some(MouseButton::Left), Modifiers::default());
+                let held = handle.offset();
+                cx.simulate_mouse_move(at(70.), Some(MouseButton::Left), Modifiers::default());
+                if !scrolled {
+                    assert_ne!(handle.offset(), held, "{axis:?}: the drag goes on over the cover");
+                    assert_eq!(handle.drag_starts.get(), 1);
+                } else {
+                    assert_ne!(held, before, "{axis:?}: a press on the free part of the track");
+                }
+                cx.simulate_mouse_up(at(70.), MouseButton::Left, Modifiers::default());
+                assert_eq!(handle.drag_starts.get(), handle.drag_ends.get());
+                assert_eq!(pressed.get(), 1);
+            }
+        }
     }
 }
