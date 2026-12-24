@@ -355,6 +355,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) readonly: bool,
     pub(crate) text_align: TextAlign,
     pub(super) masked: bool,
+    /// Modified by ibis inc. (ibisOffice K0401): it has been masked, so its text is a secret, also while an eye shows it.
+    hides_text: bool,
     /// Modified by ibis inc. (#458): a single-line input that keeps line breaks (the find field of a spreadsheet): each `\n` is held as
     /// this mark, so the field stays one line and shows where the breaks are; `value` and copying give the `\n`s back.
     pub(super) line_break_mark: Option<char>,
@@ -687,6 +689,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             readonly: false,
             text_align: TextAlign::Left,
             masked: false,
+            hides_text: false,
             line_break_mark: None,
             clean_on_escape: false,
             submit_on_enter: false,
@@ -3763,6 +3766,11 @@ impl<M: InputModeKind> InputBaseState<M> {
 }
 
 impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
+    // Modified by ibis inc. (ibisOffice K0401): a password is not given to an input method on the platform's own account.
+    fn hides_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        self.hides_text
+    }
+
     fn text_for_range(
         &mut self,
         range_utf16: Range<usize>,
@@ -5765,7 +5773,9 @@ mod tests {
         cx.update(|window, cx| {
             input.update(cx, |state, cx| {
                 state.set_value("hunter2", window, cx);
+                assert!(!state.hides_text(window, cx));
                 state.set_masked(true, window, cx);
+                assert!(state.hides_text(window, cx), "not for an input method either");
                 state.select_all(window, cx);
                 cx.write_to_clipboard(ClipboardItem::new_string("sentinel".into()));
 
@@ -5785,6 +5795,7 @@ mod tests {
 
                 // Revealing the value restores both.
                 state.set_masked(false, window, cx);
+                assert!(state.hides_text(window, cx), "a secret that is shown stays one");
                 state.copy(&Copy, window, cx);
                 assert_eq!(
                     cx.read_from_clipboard().and_then(|item| item.text()),
@@ -9279,6 +9290,7 @@ impl InputBaseState<crate::input::InputMode> {
     /// Set with password masked state.
     pub fn masked(mut self, masked: bool) -> Self {
         self.masked = masked;
+        self.hides_text |= masked;
         self
     }
 
@@ -9291,6 +9303,7 @@ impl InputBaseState<crate::input::InputMode> {
     /// Set the password masked state of the input field.
     pub fn set_masked(&mut self, masked: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.masked = masked;
+        self.hides_text |= masked;
         cx.notify();
     }
 
